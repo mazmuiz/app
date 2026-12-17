@@ -1,0 +1,1109 @@
+package com.example.aicoding
+
+import android.content.Context
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.core.widget.doOnTextChanged
+import android.graphics.Bitmap
+import android.graphics.drawable.ColorDrawable
+import android.widget.PopupWindow
+import android.widget.Toast
+import java.io.ByteArrayOutputStream
+import android.graphics.Color
+import android.graphics.Outline
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.text.InputType
+import android.text.Spanned
+import android.text.SpannableStringBuilder
+import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
+import android.util.Base64
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+private data class Attachment(
+    val name: String,
+    val kind: String,          // "text", "image", "zip", "file"
+    val text: String? = null,
+    val mime: String? = null,
+    val base64: String? = null
+)
+
+class MainActivity : AppCompatActivity() {
+
+    companion object {
+        private const val DEFAULT_BASE_URL = "https://api.anthropic.com"
+        private const val DEFAULT_MODEL = "claude-haiku-5-5"
+        private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+        private const val MAX_TOKENS = 8192
+        private val SYSTEM_PROMPT = """
+Kamu adalah asisten coding di aplikasi Android. Pengguna bisa meminta kode, proyek, atau ZIP.
+Aplikasi yang menampilkan jawabanmu akan mengemasnya menjadi ZIP, jadi JANGAN bilang kamu tidak bisa membuat ZIP.
+Untuk setiap file, tulis dengan format persis seperti ini:
+```file:path/relatif/nama.ext
+(isi lengkap file)
+```
+Gunakan path relatif tanpa tanda / di depan dan tanpa "..".
+Tulis isi file lengkap, jangan dipotong. Jika permintaannya terlalu besar untuk satu jawaban, bagi per bagian sesuai permintaan pengguna.
+Di luar blok file, tulis penjelasan singkat dalam bahasa Indonesia.
+""".trimIndent()
+        private val NAV_LABELS = listOf("Chat", "Riwayat", "File", "Profil")
+        private val TEXT_EXT = setOf(
+            "txt", "md", "kt", "java", "xml", "json", "gradle", "kts", "py", "js", "ts",
+            "html", "css", "yml", "yaml", "csv", "sh", "c", "cpp", "h", "go", "rs", "sql",
+            "properties", "toml"
+        )
+    }
+
+    private val prefs by lazy { getSharedPreferences("app", Context.MODE_PRIVATE) }
+    private val workDir by lazy { File(filesDir, "project").apply { mkdirs() } }
+
+    private val conversations = mutableListOf<JSONObject>()
+    private var current: JSONObject? = null
+    private val attachments = mutableListOf<Attachment>()
+    private val panels = mutableListOf<View>()
+    private val navRows = mutableListOf<LinearLayout>()
+
+    private lateinit var chatScroll: ScrollView
+    private lateinit var chatList: LinearLayout
+    private lateinit var greetingView: View
+    private lateinit var greetingTitle: TextView
+    private lateinit var keyStatus: TextView
+    private lateinit var historyList: LinearLayout
+    private lateinit var historySearch: EditText
+    private lateinit var fileListView: TextView
+    private lateinit var prompt: EditText
+    private lateinit var inputBar: LinearLayout
+    private lateinit var attachHint: TextView
+    private lateinit var navBar: LinearLayout
+    private lateinit var topAvatar: ImageView
+    private lateinit var profileAvatar: ImageView
+    private lateinit var nameInput: EditText
+    private lateinit var keyInput: EditText
+    private lateinit var urlInput: EditText
+    private lateinit var modelInput: EditText
+
+    // ---------- Launcher ----------
+
+    private val pickAvatar = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        uri?.let {
+            contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            prefs.edit().putString("avatar", it.toString()).apply()
+            loadAvatar()
+        }
+    }
+
+    private val pickPhoto = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        uri?.let { addAttachment(it, asImage = true) }
+    }
+
+    private val pickFile = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        uri?.let { addAttachment(it, asImage = false) }
+    }
+
+    private val pickZipAttach = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        uri?.let {
+            if (displayName(it).endsWith(".zip", ignoreCase = true)) attachZip(it) else addAttachment(it, asImage = false)
+        }
+    }
+
+    private class MenuItem(val label: String, val icon: Int, val action: () -> Unit)
+
+    private val cameraLauncher = registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp: Bitmap? ->
+        bmp?.let { addBitmap(it) }
+    }
+
+    private val speechLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val text = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!text.isNullOrBlank()) {
+            prompt.setText(text)
+            prompt.setSelection(text.length)
+        }
+    }
+
+    private var pendingZip: List<Pair<String, String>> = emptyList()
+
+    private val createZipDoc = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
+        uri?.let { writeZipFiles(it, pendingZip) }
+    }
+
+    private val importZip = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        uri?.let {
+            contentResolver.openInputStream(it)?.use { input -> unzip(input, workDir) }
+            toast("ZIP berhasil diekstrak")
+            refreshFiles()
+        }
+    }
+
+    private val exportZip = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
+        uri?.let {
+            contentResolver.openOutputStream(it)?.use { out -> zipDirectory(workDir, out) }
+            toast("ZIP berhasil disimpan")
+        }
+    }
+
+    // ---------- Lifecycle ----------
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        loadConversations()
+        setContentView(buildUi())
+        loadAvatar()
+        showTab(0)
+    }
+
+    // ---------- UI ----------
+
+    private fun buildUi(): View {
+        val root = FrameLayout(this).apply { background = getDrawable(R.drawable.bg_gradient) }
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(40), dp(16), dp(16))
+        }
+
+        // Bar atas
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        top.addView(makeText("AI Coding", 20f, true).apply { gravity = Gravity.START },
+            LinearLayout.LayoutParams(0, WRAP, 1f))
+        top.addView(glassButton("Baru") { startNewChat() },
+            LinearLayout.LayoutParams(dp(72), dp(44)).apply { setMargins(0, 0, dp(10), 0) })
+        topAvatar = circleImage(44) { showTab(3) }
+        top.addView(topAvatar, LinearLayout.LayoutParams(dp(44), dp(44)))
+        column.addView(top, matchWrap())
+
+        // Isi tab
+        val content = FrameLayout(this)
+        panels += buildChatPanel()
+        panels += buildHistoryPanel()
+        panels += buildFilePanel()
+        panels += buildProfilePanel()
+        panels.forEach { content.addView(it, FrameLayout.LayoutParams(MATCH, MATCH)) }
+        column.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
+
+        // Hint lampiran
+        attachHint = makeText("", 12f, false, muted = true).apply {
+            background = getDrawable(R.drawable.glass_pill)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            visibility = View.GONE
+            setOnClickListener { attachments.clear(); updateAttachHint() }
+        }
+        column.addView(attachHint, matchWrap(topDp = 8))
+
+        // Kolom tanya
+        inputBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = getDrawable(R.drawable.glass_pill)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            addView(Button(this@MainActivity).apply {
+                text = "+"
+                setTextColor(getColor(R.color.ink))
+                isAllCaps = false
+                textSize = 20f
+                background = getDrawable(R.drawable.circle_outline)
+                setOnClickListener { showAttachPopup(it) }
+            }, LinearLayout.LayoutParams(dp(46), dp(46)))
+            prompt = styledInput("Tanya AI...").apply {
+                background = null
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+            }
+            addView(prompt, LinearLayout.LayoutParams(0, WRAP, 1f))
+            addView(iconButton(R.drawable.ic_mic) { startVoiceInput() },
+                LinearLayout.LayoutParams(dp(46), dp(46)).apply { setMargins(0, 0, dp(4), 0) })
+            addView(Button(this@MainActivity).apply {
+                text = "↑"
+                setTextColor(getColor(R.color.on_accent))
+                isAllCaps = false
+                background = getDrawable(R.drawable.send_button)
+                setOnClickListener { sendMessage() }
+            }, LinearLayout.LayoutParams(dp(46), dp(46)))
+        }
+        column.addView(inputBar, matchWrap(topDp = 8))
+
+        // Navigasi bawah
+        val navIcons = listOf(R.drawable.ic_spark, R.drawable.ic_project, R.drawable.ic_file, R.drawable.default_avatar)
+        navBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = null
+            setPadding(dp(4), dp(10), dp(4), dp(2))
+            NAV_LABELS.forEachIndexed { index, label ->
+                val icon = ImageView(this@MainActivity).apply {
+                    setImageResource(navIcons[index])
+                }
+                val row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(14), dp(8), dp(14), dp(8))
+                    addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)))
+                }
+                row.tag = icon
+                row.setOnClickListener { showTab(index) }
+                row.background = getDrawable(if (index == 0) R.drawable.nav_pill_active else android.R.color.transparent)
+                navRows.add(row)
+                addView(row, LinearLayout.LayoutParams(0, WRAP, 1f))
+            }
+        }
+        column.addView(navBar, matchWrap(topDp = 4))
+
+        root.addView(column, FrameLayout.LayoutParams(MATCH, MATCH))
+        return root
+    }
+
+    private fun buildChatPanel(): View {
+        chatList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), dp(8), dp(4), dp(16))
+        }
+        greetingView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(48), 0, dp(24))
+            addView(ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_spark) },
+                LinearLayout.LayoutParams(dp(56), dp(56)))
+            greetingTitle = makeText("", 24f, false).apply {
+                typeface = Typeface.SERIF
+                setPadding(0, dp(10), 0, dp(14))
+            }
+            addView(greetingTitle)
+            keyStatus = makeText("", 13f, false, muted = true).apply {
+                background = getDrawable(R.drawable.glass_pill)
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+            }
+            addView(keyStatus)
+        }
+        chatScroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(chatList)
+        }
+        return FrameLayout(this).apply { addView(chatScroll, FrameLayout.LayoutParams(MATCH, MATCH)) }
+    }
+
+    private fun buildHistoryPanel(): View {
+        historySearch = styledInput("Cari riwayat...")
+        historyList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        historySearch.doOnTextChanged { _, _, _, _ -> refreshHistory() }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+            addView(historySearch, matchWrap(bottomDp = 12))
+            addView(historyList)
+        }
+        return ScrollView(this).apply { addView(col) }
+    }
+
+    private fun buildFilePanel(): View = page {
+        addView(glassCard().apply {
+            addView(makeText("File proyek", 20f, true))
+            addView(makeText("Import ZIP untuk mengekstrak proyek, atau export folder kerja menjadi ZIP.", 13f, false, muted = true))
+            addView(glassButton("Import ZIP") { importZip.launch(arrayOf("application/zip")) }, matchWrap(topDp = 14))
+            addView(glassButton("Export ZIP") { exportZip.launch("project.zip") }, matchWrap(topDp = 8))
+            fileListView = makeText("", 13f, false, muted = true).apply {
+                gravity = Gravity.START
+                setPadding(0, dp(14), 0, 0)
+            }
+            addView(fileListView)
+        }, matchWrap())
+    }
+
+    private fun buildProfilePanel(): View = page {
+        addView(glassCard().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            profileAvatar = circleImage(112) { pickAvatar.launch(arrayOf("image/*")) }
+            addView(profileAvatar, LinearLayout.LayoutParams(dp(112), dp(112)))
+            addView(makeText("Ketuk foto untuk mengganti", 13f, false, muted = true).apply { setPadding(0, dp(8), 0, 0) })
+        }, matchWrap(bottomDp = 12))
+
+        addView(glassCard().apply {
+            addView(makeText("Pengaturan API", 18f, true).apply { gravity = Gravity.START })
+            nameInput = styledInput("Nama kamu")
+            keyInput = styledInput("API key", password = true)
+            urlInput = styledInput("Base URL (kosongkan untuk default)")
+            modelInput = styledInput("Model (contoh: claude-haiku-5-5)")
+            addView(nameInput, matchWrap(topDp = 12))
+            addView(keyInput, matchWrap(topDp = 8))
+            addView(urlInput, matchWrap(topDp = 8))
+            addView(modelInput, matchWrap(topDp = 8))
+            addView(glassButton("Simpan") { saveProfile() }, matchWrap(topDp = 12))
+        }, matchWrap())
+    }
+
+    private fun page(build: LinearLayout.() -> Unit): ScrollView {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+            build()
+        }
+        return ScrollView(this).apply { addView(col) }
+    }
+
+    private fun showTab(index: Int) {
+        panels.forEachIndexed { i, v -> v.visibility = if (i == index) View.VISIBLE else View.GONE }
+        inputBar.visibility = if (index == 0) View.VISIBLE else View.GONE
+        attachHint.visibility = if (index == 0 && attachments.isNotEmpty()) View.VISIBLE else View.GONE
+        navRows.forEachIndexed { i, row ->
+            row.background = getDrawable(if (i == index) R.drawable.nav_pill_active else android.R.color.transparent)
+            (row.tag as? ImageView)?.alpha = if (i == index) 1f else 0.55f
+        }
+        when (index) {
+            0 -> { updateGreeting(); renderConversation() }
+            1 -> refreshHistory()
+            2 -> refreshFiles()
+            3 -> loadProfile()
+        }
+    }
+
+    private fun updateGreeting() {
+        val name = prefs.getString("name", "").orEmpty().ifBlank { "Pengguna" }
+        greetingTitle.text = "${greetingWord()}, $name"
+        val hasKey = prefs.getString("api_key", "").orEmpty().isNotBlank()
+        val model = prefs.getString("model", DEFAULT_MODEL).orEmpty().ifBlank { DEFAULT_MODEL }
+        keyStatus.text = if (hasKey) "$model  \u25BE" else "Atur API key di Profil"
+        keyStatus.setOnClickListener { if (hasKey) showModelPicker() else showTab(3) }
+    }
+
+    private fun greetingWord(): String {
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        return when {
+            hour < 11 -> "Selamat pagi"
+            hour < 15 -> "Selamat siang"
+            hour < 18 -> "Selamat sore"
+            else -> "Selamat malam"
+        }
+    }
+
+    private fun renderConversation() {
+        chatList.removeAllViews()
+        chatList.addView(greetingView)
+        val msgs = current?.optJSONArray("messages") ?: JSONArray()
+        greetingView.visibility = if (msgs.length() == 0) View.VISIBLE else View.GONE
+        for (i in 0 until msgs.length()) {
+            val m = msgs.getJSONObject(i)
+            val isUser = m.optString("role") == "user"
+            val raw = m.optString("shown", m.optString("content"))
+            addBubble(if (isUser) raw else stripFileBlocks(raw), isUser)
+            if (!isUser) addZipButtons(m.optString("content"))
+        }
+    }
+
+    private fun addBubble(msg: String, fromUser: Boolean): TextView {
+        val tv = makeText(msg, 15f, false).apply {
+            gravity = Gravity.START
+            background = if (fromUser) getDrawable(R.drawable.bubble_user) else null
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setLineSpacing(dp(3).toFloat(), 1f)
+            if (!fromUser) text = renderMarkdown(msg)
+        }
+        val bubbleWidth = (resources.displayMetrics.widthPixels * 0.80).toInt()
+        val lp = LinearLayout.LayoutParams(if (fromUser) bubbleWidth else WRAP, WRAP).apply {
+            width = if (fromUser) bubbleWidth else MATCH
+            gravity = if (fromUser) Gravity.END else Gravity.START
+            setMargins(if (fromUser) dp(56) else dp(6), dp(6), if (fromUser) 0 else dp(6), dp(6))
+        }
+        chatList.addView(tv, lp)
+        tv.setOnLongClickListener {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("chat", tv.text))
+            toast("Pesan disalin")
+            true
+        }
+        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+        return tv
+    }
+
+    private val FILE_BLOCK = Regex("```file:([^\\n]+)\\n([\\s\\S]*?)```")
+
+    private fun parseFiles(text: String): List<Pair<String, String>> =
+        FILE_BLOCK.findAll(text)
+            .map { it.groupValues[1].trim() to it.groupValues[2] }
+            .filter { (path, _) -> path.isNotEmpty() && !path.startsWith("/") && !path.contains("..") }
+            .toList()
+
+    // Sembunyikan isi file dari bubble, tampilkan nama file saja
+    private fun stripFileBlocks(text: String): String =
+        FILE_BLOCK.replace(text) { "Berkas: ${it.groupValues[1].trim()}" }
+
+    private fun addZipButtons(reply: String) {
+        val files = parseFiles(reply)
+        if (files.isEmpty()) return
+        val btn = glassButton("Buat ZIP (${files.size} file)") {
+            pendingZip = files
+            createZipDoc.launch("proyek-ai.zip")
+        }
+        chatList.addView(btn, LinearLayout.LayoutParams(WRAP, dp(44)).apply { setMargins(dp(4), dp(4), 0, dp(10)) })
+        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun writeZipFiles(uri: Uri, files: List<Pair<String, String>>) {
+        try {
+            contentResolver.openOutputStream(uri)?.use { out ->
+                ZipOutputStream(out).use { zos ->
+                    files.forEach { (path, content) ->
+                        zos.putNextEntry(ZipEntry(path))
+                        zos.write(content.toByteArray(Charsets.UTF_8))
+                        zos.closeEntry()
+                    }
+                }
+            }
+            toast("ZIP ${files.size} file berhasil disimpan")
+        } catch (e: Exception) {
+            toast("Gagal menyimpan ZIP: ${e.message}")
+        }
+    }
+
+    private fun iconButton(iconRes: Int, onClick: () -> Unit) = ImageView(this).apply {
+        setImageResource(iconRes)
+        background = null
+        setPadding(dp(11), dp(11), dp(11), dp(11))
+        setOnClickListener { onClick() }
+    }
+
+    private fun startVoiceInput() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, "Bicara sekarang...")
+        try {
+            speechLauncher.launch(intent)
+        } catch (e: ActivityNotFoundException) {
+            toast("Layanan suara tidak tersedia di HP ini")
+        }
+    }
+
+    private fun showModelPicker() {
+        val options = arrayOf("claude-haiku-5-5 (gratis)", "claude-sonnet-5 (gratis)", "Model lain (atur di Profil)")
+        AlertDialog.Builder(this)
+            .setTitle("Pilih model")
+            .setItems(options) { _, which ->
+                if (which == 2) {
+                    showTab(3)
+                } else {
+                    prefs.edit().putString("model", if (which == 0) "claude-haiku-5-5" else "claude-sonnet-5").apply()
+                    updateGreeting()
+                }
+            }
+            .show()
+    }
+
+    // Kirim permintaan dengan streaming: setiap potongan teks langsung dikirim ke onDelta
+    private fun callClaudeStream(messages: JSONArray, onDelta: (String) -> Unit): String {
+        val key = prefs.getString("api_key", "").orEmpty()
+        val base = prefs.getString("base_url", DEFAULT_BASE_URL).orEmpty()
+            .ifBlank { DEFAULT_BASE_URL }.trimEnd('/').removeSuffix("/v1")
+        val model = prefs.getString("model", DEFAULT_MODEL).orEmpty().ifBlank { DEFAULT_MODEL }
+
+        val conn = URL("$base/v1/messages").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = 30_000
+            conn.readTimeout = 120_000
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("x-api-key", key)
+            conn.setRequestProperty("anthropic-version", "2023-06-01")
+
+            val body = JSONObject()
+                .put("model", model)
+                .put("max_tokens", MAX_TOKENS)
+                .put("system", SYSTEM_PROMPT)
+                .put("stream", true)
+                .put("messages", messages)
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                throw Exception("HTTP $code: ${err.take(300)}")
+            }
+
+            val sb = StringBuilder()
+            conn.inputStream.bufferedReader().use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val data = line.removePrefix("data:").trim()
+                    if (data.isEmpty() || data == "[DONE]") continue
+                    val obj = JSONObject(data)
+                    if (obj.optString("type") == "content_block_delta") {
+                        val piece = obj.optJSONObject("delta")?.optString("text").orEmpty()
+                        if (piece.isNotEmpty()) {
+                            sb.append(piece)
+                            onDelta(sb.toString())
+                        }
+                    }
+                }
+            }
+            return sb.toString().ifBlank { "(jawaban kosong)" }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    // Ubah markdown sederhana menjadi teks rapi: **tebal**, `kode`, bullet, judul
+    private fun renderMarkdown(src: String): CharSequence {
+        val lines = src.replace("\r", "").lines().map { raw ->
+            val line = raw.trimEnd()
+            when {
+                line.startsWith("### ") || line.startsWith("## ") || line.startsWith("# ") -> {
+                    "**" + line.trimStart('#', ' ') + "**"
+                }
+                line.startsWith("- ") || line.startsWith("* ") -> "•  " + line.substring(2)
+                else -> line
+            }
+        }
+        val joined = lines.joinToString("\n").replace(Regex("\\n{3,}"), "\n\n").trim()
+        val sb = SpannableStringBuilder(joined)
+
+        // Tebal: **teks**  (dari belakang agar posisi awal tidak bergeser)
+        Regex("\\*\\*(.+?)\\*\\*").findAll(sb.toString()).toList().reversed().forEach { m ->
+            val inner = m.groupValues[1]
+            sb.replace(m.range.first, m.range.last + 1, inner)
+            sb.setSpan(StyleSpan(Typeface.BOLD), m.range.first, m.range.first + inner.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+
+        // Kode inline: `teks`
+        Regex("`([^`\\n]+)`").findAll(sb.toString()).toList().reversed().forEach { m ->
+            val inner = m.groupValues[1]
+            sb.replace(m.range.first, m.range.last + 1, inner)
+            sb.setSpan(TypefaceSpan("monospace"), m.range.first, m.range.first + inner.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return sb
+    }
+
+    // ---------- Riwayat ----------
+
+    private fun refreshHistory() {
+        historyList.removeAllViews()
+        if (conversations.isEmpty()) {
+            historyList.addView(makeText("Belum ada riwayat chat.", 14f, false, muted = true), matchWrap(topDp = 24))
+            return
+        }
+        val fmt = SimpleDateFormat("dd MMM, HH:mm", Locale("id"))
+        val q = historySearch.text.toString().trim()
+        conversations
+            .filter { q.isEmpty() || it.optString("title").contains(q, ignoreCase = true) }
+            .sortedByDescending { it.optLong("updated") }
+            .forEach { conv ->
+            val card = glassCard().apply {
+                isClickable = true
+                setOnClickListener { openConversation(conv) }
+                addView(makeText(conv.optString("title"), 16f, true).apply { gravity = Gravity.START })
+                addView(makeText(fmt.format(Date(conv.optLong("updated"))), 12f, false, muted = true).apply {
+                    gravity = Gravity.START
+                })
+                addView(glassButton("Hapus") { deleteConversation(conv) }, matchWrap(topDp = 8))
+            }
+            historyList.addView(card, matchWrap(bottomDp = 10))
+        }
+    }
+
+    private fun openConversation(conv: JSONObject) {
+        current = conv
+        attachments.clear()
+        updateAttachHint()
+        showTab(0)
+    }
+
+    private fun startNewChat() {
+        current = null
+        attachments.clear()
+        updateAttachHint()
+        showTab(0)
+    }
+
+    private fun deleteConversation(conv: JSONObject) {
+        val id = conv.optString("id")
+        conversations.removeAll { it.optString("id") == id }
+        if (current?.optString("id") == id) current = null
+        saveConversations()
+        refreshHistory()
+    }
+
+    private fun loadConversations() {
+        conversations.clear()
+        val arr = JSONArray(prefs.getString("conversations", "[]") ?: "[]")
+        for (i in 0 until arr.length()) conversations.add(arr.getJSONObject(i))
+    }
+
+    private fun saveConversations() {
+        prefs.edit().putString("conversations", JSONArray(conversations).toString()).apply()
+    }
+
+    private fun ensureCurrent(): JSONObject {
+        current?.let { return it }
+        val now = System.currentTimeMillis()
+        return JSONObject()
+            .put("id", now.toString())
+            .put("title", "Chat baru")
+            .put("updated", now)
+            .put("messages", JSONArray())
+            .also { current = it }
+    }
+
+    // ---------- Lampiran ----------
+
+    private fun showAttachPopup(anchor: View) {
+        lateinit var popup: PopupWindow
+        val items = listOf(
+            MenuItem("Kamera", R.drawable.ic_camera) { cameraLauncher.launch(null) },
+            MenuItem("Foto", R.drawable.ic_photo) { pickPhoto.launch("image/*") },
+            MenuItem("File", R.drawable.ic_file) { pickFile.launch("*/*") },
+            MenuItem("Proyek", R.drawable.ic_project) { pickFromProject() },
+            MenuItem("", 0) {},
+            MenuItem("Konektor", R.drawable.ic_connector) { toast("Konektor belum tersedia") },
+            MenuItem("Lainnya", R.drawable.ic_more) { showMoreMenu() }
+        )
+
+        val menu = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = getDrawable(R.drawable.glass_menu)
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+        }
+        items.forEach { item ->
+            if (item.label.isEmpty()) {
+                menu.addView(View(this).apply { setBackgroundColor(getColor(R.color.border)) },
+                    LinearLayout.LayoutParams(MATCH, dp(1)).apply { setMargins(dp(12), dp(8), dp(12), dp(8)) })
+            } else {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(12), dp(12), dp(12))
+                    isClickable = true
+                    addView(ImageView(this@MainActivity).apply { setImageResource(item.icon) },
+                        LinearLayout.LayoutParams(dp(22), dp(22)))
+                    addView(makeText(item.label, 16f, false).apply {
+                        gravity = Gravity.START
+                        setPadding(dp(14), 0, 0, 0)
+                    }, LinearLayout.LayoutParams(WRAP, WRAP))
+                    setOnClickListener {
+                        popup.dismiss()
+                        item.action()
+                    }
+                }
+                menu.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
+            }
+        }
+
+        menu.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        popup = PopupWindow(menu, dp(230), WRAP, true).apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            elevation = dp(10).toFloat()
+            isOutsideTouchable = true
+        }
+        // Tampilkan di atas tombol +
+        popup.showAsDropDown(anchor, 0, -(anchor.height + menu.measuredHeight + dp(8)))
+    }
+
+    private fun showMoreMenu() {
+        AlertDialog.Builder(this)
+            .setTitle("Lainnya")
+            .setItems(arrayOf("ZIP", "Hapus semua lampiran")) { _, which ->
+                when (which) {
+                    0 -> pickZipAttach.launch("*/*")
+                    1 -> { attachments.clear(); updateAttachHint() }
+                }
+            }
+            .show()
+    }
+
+    private fun pickFromProject() {
+        val files = workDir.walkTopDown().filter { it.isFile }
+            .map { it.relativeTo(workDir).path }.sorted().toList()
+        if (files.isEmpty()) return toast("Folder proyek masih kosong. Import ZIP dulu.")
+        AlertDialog.Builder(this)
+            .setTitle("Pilih file proyek")
+            .setItems(files.toTypedArray()) { _, which ->
+                val f = File(workDir, files[which])
+                if (isTextLike(f.name, null)) {
+                    attachments += Attachment(f.name, "text", text = f.readText().take(60_000))
+                } else {
+                    attachments += Attachment(f.name, "file")
+                }
+                updateAttachHint()
+            }
+            .show()
+    }
+
+    private fun addBitmap(bmp: Bitmap) {
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        attachments += Attachment(
+            "kamera-${System.currentTimeMillis()}.jpg", "image", mime = "image/jpeg",
+            base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        )
+        updateAttachHint()
+    }
+
+    private fun addAttachment(uri: Uri, asImage: Boolean) {
+        val name = displayName(uri)
+        val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+        val bytes = readBytes(uri) ?: return toast("Gagal membaca file")
+        when {
+            asImage || mime.startsWith("image/") -> {
+                if (bytes.size > 5 * 1024 * 1024) return toast("Foto maksimal 5 MB")
+                attachments += Attachment(name, "image", mime = mime,
+                    base64 = Base64.encodeToString(bytes, Base64.NO_WRAP))
+            }
+            isTextLike(name, mime) -> {
+                attachments += Attachment(name, "text", text = String(bytes, Charsets.UTF_8).take(60_000))
+            }
+            else -> {
+                attachments += Attachment(name, "file")
+                toast("File biner hanya dikirim namanya")
+            }
+        }
+        updateAttachHint()
+    }
+
+    private fun attachZip(uri: Uri) {
+        val name = displayName(uri)
+        val folder = File(workDir, name.removeSuffix(".zip").ifBlank { "zip" })
+        folder.mkdirs()
+        contentResolver.openInputStream(uri)?.use { unzip(it, folder) } ?: return toast("Gagal membuka ZIP")
+
+        val files = folder.walkTopDown().filter { it.isFile }.toList()
+        val sb = StringBuilder("Isi ZIP $name (${files.size} file):\n")
+        files.forEach { sb.append("- ").append(it.relativeTo(folder).path).append('\n') }
+        var budget = 40_000
+        for (f in files) {
+            if (budget <= 0) break
+            if (!isTextLike(f.name, null)) continue
+            val content = f.readText().take(budget)
+            budget -= content.length
+            sb.append("\n--- ").append(f.relativeTo(folder).path).append(" ---\n").append(content).append('\n')
+        }
+        attachments += Attachment(name, "zip", text = sb.toString())
+        refreshFiles()
+        updateAttachHint()
+    }
+
+    private fun updateAttachHint() {
+        attachHint.visibility = if (attachments.isEmpty()) View.GONE else View.VISIBLE
+        attachHint.text = "Lampiran: " + attachments.joinToString(", ") { it.name } + "  (ketuk untuk hapus)"
+    }
+
+    private fun isTextLike(name: String, mime: String?): Boolean {
+        if (mime?.startsWith("text/") == true) return true
+        return name.substringAfterLast('.', "").lowercase() in TEXT_EXT
+    }
+
+    private fun readBytes(uri: Uri): ByteArray? =
+        contentResolver.openInputStream(uri)?.use { it.readBytes() }
+
+    private fun displayName(uri: Uri): String {
+        contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && c.moveToFirst()) return c.getString(idx)
+        }
+        return uri.lastPathSegment ?: "file"
+    }
+
+    // ---------- Chat & API ----------
+
+    private fun sendMessage() {
+        val typed = prompt.text.toString().trim()
+        if (typed.isEmpty() && attachments.isEmpty()) return
+        if (prefs.getString("api_key", "").isNullOrBlank()) {
+            toast("Isi API key dulu di Profil")
+            showTab(3)
+            return
+        }
+
+        val conv = ensureCurrent()
+        val msgs = conv.getJSONArray("messages")
+        val images = attachments.filter { it.kind == "image" }
+        val textParts = attachments.filter { it.kind != "image" }
+
+        // Teks yang dikirim ke model (termasuk isi file)
+        val apiText = buildString {
+            append(typed.ifBlank { "Tolong analisis lampiran berikut." })
+            textParts.forEach { a ->
+                append("\n\n[Lampiran: ${a.name}]\n")
+                when (a.kind) {
+                    "text" -> append("```\n${a.text}\n```")
+                    "zip" -> append(a.text ?: "")
+                    else -> append("(file biner, isi tidak dibaca)")
+                }
+            }
+        }
+        // Teks yang tampil di layar
+        val shown = buildString {
+            append(typed)
+            if (attachments.isNotEmpty()) {
+                if (typed.isNotEmpty()) append("\n")
+                append("[Lampiran] ").append(attachments.joinToString(", ") { it.name })
+            }
+        }
+
+        msgs.put(JSONObject().put("role", "user").put("content", apiText).put("shown", shown))
+        conv.put("updated", System.currentTimeMillis())
+        if (msgs.length() == 1) conv.put("title", shown.lines().first().take(40).ifBlank { "Chat baru" })
+        if (conversations.none { it.optString("id") == conv.optString("id") }) conversations.add(0, conv)
+        saveConversations()
+
+        // Snapshot untuk API
+        val snapshot = JSONArray()
+        // Kirim hanya 12 pesan terakhir supaya permintaan lebih ringan dan cepat
+        var startIdx = maxOf(0, msgs.length() - 12)
+        while (startIdx < msgs.length() && msgs.getJSONObject(startIdx).optString("role") != "user") startIdx++
+        for (i in startIdx until msgs.length()) {
+            val m = msgs.getJSONObject(i)
+            snapshot.put(JSONObject().put("role", m.getString("role")).put("content", m.getString("content")))
+        }
+        if (images.isNotEmpty()) {
+            val blocks = JSONArray()
+            images.forEach { img ->
+                blocks.put(JSONObject()
+                    .put("type", "image")
+                    .put("source", JSONObject()
+                        .put("type", "base64")
+                        .put("media_type", img.mime ?: "image/jpeg")
+                        .put("data", img.base64)))
+            }
+            blocks.put(JSONObject().put("type", "text").put("text", apiText))
+            snapshot.getJSONObject(snapshot.length() - 1).put("content", blocks)
+        }
+
+        prompt.setText("")
+        attachments.clear()
+        updateAttachHint()
+        renderConversation()
+        val thinking = addBubble("Berpikir...", fromUser = false)
+
+        Thread {
+            try {
+                val reply = callClaudeStream(snapshot) { partial ->
+                    runOnUiThread { thinking.text = renderMarkdown(stripFileBlocks(partial)) }
+                }
+                runOnUiThread {
+                    msgs.put(JSONObject().put("role", "assistant").put("content", reply).put("shown", reply))
+                    conv.put("updated", System.currentTimeMillis())
+                    saveConversations()
+                    thinking.text = renderMarkdown(stripFileBlocks(reply))
+                    addZipButtons(reply)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    msgs.remove(msgs.length() - 1)
+                    if (msgs.length() == 0) conversations.removeAll { it.optString("id") == conv.optString("id") }
+                    saveConversations()
+                    thinking.text = "Error: ${e.message}"
+                }
+            }
+        }.start()
+    }
+
+    private fun callClaude(messages: JSONArray): String {
+        val key = prefs.getString("api_key", "").orEmpty()
+        val base = prefs.getString("base_url", DEFAULT_BASE_URL).orEmpty()
+            .ifBlank { DEFAULT_BASE_URL }.trimEnd('/').removeSuffix("/v1")
+        val model = prefs.getString("model", DEFAULT_MODEL).orEmpty().ifBlank { DEFAULT_MODEL }
+
+        val conn = URL("$base/v1/messages").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = 30_000
+            conn.readTimeout = 120_000
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("x-api-key", key)
+            conn.setRequestProperty("anthropic-version", "2023-06-01")
+
+            val body = JSONObject()
+                .put("model", model)
+                .put("system", SYSTEM_PROMPT)
+                .put("max_tokens", MAX_TOKENS)
+                .put("messages", messages)
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+
+            val code = conn.responseCode
+            val stream: InputStream? = if (code in 200..299) conn.inputStream else conn.errorStream
+            val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) throw Exception("HTTP $code: ${raw.take(300)}")
+
+            val blocks = JSONObject(raw).getJSONArray("content")
+            val sb = StringBuilder()
+            for (i in 0 until blocks.length()) {
+                val block = blocks.getJSONObject(i)
+                if (block.optString("type") == "text") sb.append(block.getString("text"))
+            }
+            return sb.toString().ifBlank { "(jawaban kosong)" }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    // ---------- Profil ----------
+
+    private fun loadProfile() {
+        nameInput.setText(prefs.getString("name", ""))
+        keyInput.setText(prefs.getString("api_key", ""))
+        urlInput.setText(prefs.getString("base_url", ""))
+        modelInput.setText(prefs.getString("model", DEFAULT_MODEL))
+    }
+
+    private fun saveProfile() {
+        prefs.edit()
+            .putString("name", nameInput.text.toString().trim())
+            .putString("api_key", keyInput.text.toString().trim())
+            .putString("base_url", urlInput.text.toString().trim().ifBlank { DEFAULT_BASE_URL })
+            .putString("model", modelInput.text.toString().trim().ifBlank { DEFAULT_MODEL })
+            .apply()
+        toast("Pengaturan tersimpan")
+    }
+
+    private fun loadAvatar() {
+        val saved = prefs.getString("avatar", null)
+        if (saved == null) {
+            topAvatar.setImageResource(R.drawable.default_avatar)
+            profileAvatar.setImageResource(R.drawable.default_avatar)
+            return
+        }
+        try {
+            val uri = Uri.parse(saved)
+            topAvatar.setImageURI(uri)
+            profileAvatar.setImageURI(uri)
+        } catch (e: Exception) {
+            toast("Foto tidak bisa dibuka")
+        }
+    }
+
+    // ---------- File & ZIP ----------
+
+    private fun refreshFiles() {
+        if (!::fileListView.isInitialized) return
+        fileListView.text = workDir.walkTopDown()
+            .filter { it.isFile }
+            .map { it.relativeTo(workDir).path }
+            .sorted()
+            .joinToString("\n")
+            .ifBlank { "Belum ada file. Import ZIP dulu." }
+    }
+
+    private fun unzip(input: InputStream, dest: File) {
+        ZipInputStream(input).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val file = File(dest, entry.name).canonicalFile
+                if (file.path.startsWith(dest.canonicalPath)) {
+                    if (entry.isDirectory) {
+                        file.mkdirs()
+                    } else {
+                        file.parentFile?.mkdirs()
+                        file.outputStream().use { zis.copyTo(it) }
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+    }
+
+    private fun zipDirectory(src: File, out: OutputStream) {
+        ZipOutputStream(out).use { zos ->
+            src.walkTopDown().filter { it.isFile }.forEach { file ->
+                zos.putNextEntry(ZipEntry(file.relativeTo(src).path))
+                file.inputStream().use { it.copyTo(zos) }
+                zos.closeEntry()
+            }
+        }
+    }
+
+    // ---------- Helper ----------
+
+    private fun makeText(value: String, size: Float, bold: Boolean, muted: Boolean = false) = TextView(this).apply {
+        text = value
+        textSize = size
+        gravity = Gravity.CENTER
+        setTextColor(getColor(if (muted) R.color.muted else R.color.ink))
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+    }
+
+    private fun glassCard() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = getDrawable(R.drawable.glass_card)
+        setPadding(dp(18), dp(18), dp(18), dp(18))
+    }
+
+    private fun glassButton(label: String, onClick: () -> Unit) = Button(this).apply {
+        text = label
+        setTextColor(getColor(R.color.on_accent))
+        isAllCaps = false
+        background = getDrawable(R.drawable.glass_button)
+        setOnClickListener { onClick() }
+    }
+
+    private fun styledInput(hint: String, password: Boolean = false) = EditText(this).apply {
+        this.hint = hint
+        setHintTextColor(getColor(R.color.muted))
+        setTextColor(getColor(R.color.ink))
+        background = getDrawable(R.drawable.glass_input)
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        inputType = if (password) {
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        } else {
+            InputType.TYPE_CLASS_TEXT
+        }
+    }
+
+    private fun circleImage(sizeDp: Int, onClick: () -> Unit) = ImageView(this).apply {
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        background = getDrawable(R.drawable.glass_circle)
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, outline: Outline) {
+                outline.setOval(0, 0, v.width, v.height)
+            }
+        }
+        clipToOutline = true
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+    }
+
+    private fun matchWrap(topDp: Int = 0, bottomDp: Int = 0) =
+        LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(0, dp(topDp), 0, dp(bottomDp)) }
+
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
+
+    private fun toast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+}

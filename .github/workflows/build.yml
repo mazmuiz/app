@@ -15,15 +15,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract ZIP files in uploads/
+      - name: Extract ZIP files
         run: |
           shopt -s nullglob
-          for zip in uploads/*.zip; do
+          mkdir -p extracted
+          for zip in uploads/*.zip *.zip; do
             name=$(basename "$zip" .zip)
             rm -rf "extracted/$name"
             mkdir -p "extracted/$name"
             unzip -o -q "$zip" -d "extracted/$name"
-            echo "Extracted $zip"
+            echo "Extracted $zip -> extracted/$name"
           done
 
       - name: Find Android project
@@ -36,7 +37,7 @@ jobs:
           else
             settings=$(find extracted -maxdepth 3 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -not -path "*/build/*" | head -n 1)
             if [ -z "$settings" ]; then
-              echo "::error::Tidak ada settings.gradle(.kts) di root maupun di extracted/. Upload proyek atau ZIP ke uploads/."
+              echo "::error::Tidak ada settings.gradle(.kts) di root maupun di extracted/."
               exit 1
             fi
             dir=$(dirname "$settings")

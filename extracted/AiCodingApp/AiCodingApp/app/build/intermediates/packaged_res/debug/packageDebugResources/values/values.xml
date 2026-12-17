@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="black">#FF000000</color>
+    <color name="glass_fill">#26FFFFFF</color>
+    <color name="glass_hi">#40FFFFFF</color>
+    <color name="glass_lo">#0DFFFFFF</color>
+    <color name="glass_stroke">#59FFFFFF</color>
+    <color name="muted">#B3FFFFFF</color>
+    <color name="white">#FFFFFFFF</color>
+    <string name="app_name">AI Coding</string>
+    <style name="Theme.AiCoding" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/black</item>
+        <item name="android:statusBarColor">@color/black</item>
+        <item name="android:navigationBarColor">@color/black</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="colorPrimary">@color/white</item>
+        <item name="colorAccent">@color/white</item>
+    </style>
+</resources>

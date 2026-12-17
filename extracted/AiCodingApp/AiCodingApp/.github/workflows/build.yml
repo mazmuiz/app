@@ -1,0 +1,91 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract ZIP files
+        run: |
+          shopt -s nullglob
+          mkdir -p extracted
+          for zip in uploads/*.zip *.zip; do
+            name=$(basename "$zip" .zip)
+            rm -rf "extracted/$name"
+            mkdir -p "extracted/$name"
+            unzip -o -q "$zip" -d "extracted/$name"
+            echo "Extracted $zip -> extracted/$name"
+          done
+
+      - name: Find Android project
+        id: find
+        run: |
+          echo "Isi root repo:"
+          ls -la
+          if [ -f settings.gradle.kts ] || [ -f settings.gradle ]; then
+            dir="."
+          else
+            settings=$(find extracted -maxdepth 3 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -not -path "*/build/*" | head -n 1)
+            if [ -z "$settings" ]; then
+              echo "::error::Tidak ada settings.gradle(.kts) di root maupun di extracted/."
+              exit 1
+            fi
+            dir=$(dirname "$settings")
+          fi
+          echo "Proyek ditemukan di: $dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Build debug APK
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
+
+      - name: Auto unzip APK
+        run: |
+          apk_dir="${{ steps.find.outputs.dir }}/app/build/outputs/apk/debug"
+          mkdir -p build-output
+          for apk in "$apk_dir"/*.apk; do
+            unzip -o -q "$apk" -d "build-output/$(basename "$apk" .apk)"
+          done
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: |
+            ${{ steps.find.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+            build-output/
+
+      - name: Commit extracted files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add extracted/ || true
+          if git diff --cached --quiet; then
+            echo "Tidak ada perubahan."
+          else
+            git commit -m "Auto-extract ZIP files [skip ci]"
+            git push
+          fi

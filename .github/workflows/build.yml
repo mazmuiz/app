@@ -30,8 +30,6 @@ jobs:
       - name: Find Android project
         id: find
         run: |
-          echo "Isi root repo:"
-          ls -la
           if [ -f settings.gradle.kts ] || [ -f settings.gradle ]; then
             dir="."
           else
@@ -62,21 +60,12 @@ jobs:
             gradle assembleDebug --no-daemon
           fi
 
-      - name: Auto unzip APK
-        run: |
-          apk_dir="${{ steps.find.outputs.dir }}/app/build/outputs/apk/debug"
-          mkdir -p build-output
-          for apk in "$apk_dir"/*.apk; do
-            unzip -o -q "$apk" -d "build-output/$(basename "$apk" .apk)"
-          done
-
-      - name: Upload artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
-          path: |
-            ${{ steps.find.outputs.dir }}/app/build/outputs/apk/debug/*.apk
-            build-output/
+          path: ${{ steps.find.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 
       - name: Commit extracted files
         run: |

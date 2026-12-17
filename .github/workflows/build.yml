@@ -1,0 +1,48 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract ZIP files in uploads/
+        run: |
+          shopt -s nullglob
+          for zip in uploads/*.zip; do
+            name=$(basename "$zip" .zip)
+            mkdir -p "extracted/$name"
+            unzip -o -q "$zip" -d "extracted/$name"
+          done
+
+      - name: Find Android project
+        id: find
+        run: |
+          settings=$(find . -name "settings.gradle*" -not -path "./extracted/*/build/*" -not -path "./.git/*" | head -n 1)
+          echo "dir=$(dirname "$settings")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Build debug APK
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: |
+          chmod +x gradlew 2>/dev/null || true
+          if [ -f ./gradlew ]; then ./gradlew assembleDebug --no-daemon; else gradle assembleDebug --no-daemon; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: ${{ steps.find.outputs.dir }}/app/build/outputs/apk/debug/*.apk

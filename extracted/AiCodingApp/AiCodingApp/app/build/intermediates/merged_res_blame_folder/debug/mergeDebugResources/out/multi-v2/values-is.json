@@ -4,7 +4,7 @@
             "outputFile": "com.example.aicoding.app-mergeDebugResources-21:/values-is/values-is.xml",
             "map": [
                 {
-                    "source": "/home/runner/.gradle/caches/9.9.3/transforms/e68b7ac8c2e44b165243103ab7fc7615/transformed/appcompat-1.7.0/res/values-is/values-is.xml",
+                    "source": "/home/runner/.gradle/caches/9.9.4/transforms/4e477bc698962ff02e274c73db56a3be/transformed/appcompat-1.7.0/res/values-is/values-is.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29",
                         "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
@@ -21,7 +21,7 @@
                     }
                 },
                 {
-                    "source": "/home/runner/.gradle/caches/9.9.3/transforms/eaf739a2063e6688b1d0d801f2be0247/transformed/core-1.13.1/res/values-is/values-is.xml",
+                    "source": "/home/runner/.gradle/caches/9.9.4/transforms/3b7fcbf2f71d2d8a2a58556046aa46ec/transformed/core-1.13.1/res/values-is/values-is.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9",
                         "startColumns": "4,4,4,4,4,4,4,4",

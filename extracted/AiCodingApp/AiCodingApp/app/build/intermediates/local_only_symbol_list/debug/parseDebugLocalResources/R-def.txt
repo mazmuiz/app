@@ -1,0 +1,16 @@
+R_DEF: Internal format may change without notice
+local
+color black
+color glass_fill
+color glass_hi
+color glass_lo
+color glass_stroke
+color muted
+color white
+drawable glass_button
+drawable glass_card
+drawable glass_circle
+drawable glass_input
+drawable glass_pill
+string app_name
+style Theme.AiCoding

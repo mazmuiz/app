@@ -1,0 +1,19 @@
+<resources>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+
+    <!-- Liquid Glass: teks putih di atas latar gradien vivid -->
+    <color name="bg_cream">#FF1E2A78</color>
+    <color name="surface">#33FFFFFF</color>
+    <color name="surface_sunken">#26FFFFFF</color>
+    <color name="ink">#FFFFFFFF</color>
+    <color name="muted">#B8FFFFFF</color>
+    <color name="border">#66FFFFFF</color>
+    <color name="accent">#FF3A8BFF</color>
+    <color name="accent_pressed">#FF2C6FE0</color>
+    <color name="on_accent">#FFFFFFFF</color>
+    <color name="user_bubble">#5574B8FF</color>
+
+    <color name="glass_stroke">@color/border</color>
+    <color name="ic_launcher_background">#FFFFFFFF</color>
+</resources>

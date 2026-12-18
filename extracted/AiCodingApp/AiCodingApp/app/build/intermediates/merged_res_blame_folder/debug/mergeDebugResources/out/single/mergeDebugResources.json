@@ -1,0 +1,98 @@
+[
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_ic_spark.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/ic_spark.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_send_button.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/send_button.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_ic_mic.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/ic_mic.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/mipmap-anydpi-v26_ic_launcher.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/mipmap-anydpi-v26/ic_launcher.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_nav_pill_active.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/nav_pill_active.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_glass_button.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/glass_button.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_glass_dialog.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/glass_dialog.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_glass_menu.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/glass_menu.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_glass_input.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/glass_input.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_ic_more.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/ic_more.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_ic_photo.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/ic_photo.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_bg_gradient.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/bg_gradient.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_glass_card.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/glass_card.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_ic_connector.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/ic_connector.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_glass_circle.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/glass_circle.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_ic_file.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/ic_file.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_ic_project.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/ic_project.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/mipmap-anydpi-v26_ic_launcher_round.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/mipmap-anydpi-v26/ic_launcher_round.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_ic_camera.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/ic_camera.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_default_avatar.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/default_avatar.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_circle_outline.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/circle_outline.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_glass_pill.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/glass_pill.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_bubble_user.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/bubble_user.xml"
+    },
+    {
+        "merged": "com.example.aicoding.app-debug-23:/drawable_ic_launcher_foreground.xml.flat",
+        "source": "com.example.aicoding.app-main-25:/drawable/ic_launcher_foreground.xml"
+    }
+]
